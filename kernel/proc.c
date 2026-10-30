@@ -450,6 +450,7 @@ scheduler(void)
         // before jumping back to us.
         p->state = RUNNING;
         c->proc = p;
+        printk("process [%s:%d] is running\n", p->name, p->pid);
         swtch(&c->context, &p->context);
 
         // Don't re-enable interrupts on release.
