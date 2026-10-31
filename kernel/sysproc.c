@@ -115,18 +115,16 @@ uint64
 sys_crsp(void)
 {
   struct proc *p;
-  printk("name\tpid\tstate\n");
-  printk("---------------------------\n");
 
   for (p = proc; p < &proc[NPROC]; p++) {
-        acquire(&p->lock);
+    acquire(&p->lock);
 
-        if (p->state == RUNNING)
-            printk("%s\t%d\tRUNNING\n", p->name, p->pid);
-        else if (p->state == SLEEPING)
-            printk("%s\t%d\tSLEEPING\n", p->name, p->pid);
+    if (p->state == RUNNING)
+      printk("%s     %d       RUNNING\n", p->name, p->pid);
+    else if (p->state == SLEEPING)
+      printk("%s     %d       SLEEPING\n", p->name, p->pid);
 
-        release(&p->lock);
+    release(&p->lock);
   }
   return 0;
 }
