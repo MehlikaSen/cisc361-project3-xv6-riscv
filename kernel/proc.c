@@ -428,6 +428,17 @@ kwait(uint64 addr)
 //  - swtch to start running that process.
 //  - eventually that process transfers control
 //    via swtch back to the scheduler.
+static int
+queue_iterations(int queue)
+{
+  if (queue == 3)
+    return 8;
+  if (queue == 2)
+    return 16;
+  if (queue == 1)
+    return 24;
+  return 500;
+}
 void
 scheduler(void)
 {
@@ -443,11 +454,22 @@ scheduler(void)
     // and wfi.
     intr_on();
     intr_off();
+    int highest_queue = -1;
+
+    for (p = proc; p < &proc[NPROC]; p++) {
+      acquire(&p->lock);
+
+      if (p->state == RUNNABLE && p->queue > highest_queue) {
+        highest_queue = p->queue;
+      }
+
+      release(&p->lock);
+    }
 
     int found = 0;
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE && p->queue == highest_queue) {
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
