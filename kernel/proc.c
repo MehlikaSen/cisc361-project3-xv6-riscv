@@ -459,8 +459,25 @@ scheduler(void)
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
 
-      if (p->state == RUNNABLE && p->queue > highest_queue) {
-        highest_queue = p->queue;
+      if (p->state == RUNNABLE) {
+        if (p->iterations == 0) {
+          if (p->queue > 0)
+            p->queue--;
+
+          p->iterations = queue_iterations(p->queue);
+          p->idlecount = 0;
+        } else if (p->queue < 3) {
+          p->idlecount++;
+          if (p->idlecount > queue_iterations(p->queue)) {
+            p->queue++;
+            p->iterations = queue_iterations(p->queue);
+            p->idlecount = 0;
+          }
+        }
+
+        if (p->queue > highest_queue) {
+          highest_queue = p->queue;
+        }
       }
 
       release(&p->lock);
@@ -473,6 +490,8 @@ scheduler(void)
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
+        p->idlecount = 0;
+        p->iterations--;
         p->state = RUNNING;
         c->proc = p;
         printk("process [%s:%d] is running\n", p->name, p->pid);
