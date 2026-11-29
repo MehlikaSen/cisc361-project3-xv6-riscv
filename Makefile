@@ -144,6 +144,7 @@ UPROGS=\
 	$U/_rm\
 	$U/_sh\
 	$U/_stressfs\
+	$U/_stressproc\
 	$U/_usertests\
 	$U/_grind\
 	$U/_wc\

@@ -19,7 +19,6 @@ extern void forkret(void);
 static void freeproc(struct proc *p);
 
 extern char trampoline[]; // trampoline.S
-
 // helps ensure that wakeups of wait()ing
 // parents are not lost. helps obey the
 // memory model when using p->parent.
@@ -459,26 +458,26 @@ scheduler(void)
     for (p = proc; p < &proc[NPROC]; p++) {
       acquire(&p->lock);
 
-      if (p->state == RUNNABLE) {
+      if (p->state == RUNNABLE || p->state == SLEEPING) {
         if (p->iterations == 0) {
           if (p->queue > 0)
             p->queue--;
 
           p->iterations = queue_iterations(p->queue);
           p->idlecount = 0;
-        } else if (p->queue < 3) {
-          p->idlecount++;
-          if (p->idlecount > queue_iterations(p->queue)) {
-            p->queue++;
-            p->iterations = queue_iterations(p->queue);
-            p->idlecount = 0;
+        } else if (p->queue < 3 &&
+         p->idlecount > queue_iterations(p->queue)) {
+          p->queue++;
+          p->iterations = queue_iterations(p->queue);
+          p->idlecount = 0;
           }
-        }
-
-        if (p->queue > highest_queue) {
-          highest_queue = p->queue;
-        }
       }
+
+      if (p->state == RUNNABLE && p->queue > highest_queue)
+        highest_queue = p->queue;
+
+      if (p->state == RUNNABLE || p->state == SLEEPING)
+        p->idlecount++;
 
       release(&p->lock);
     }
@@ -490,11 +489,13 @@ scheduler(void)
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
-        p->idlecount = 0;
+        int idle_ms = p->idlecount * 10;
         p->iterations--;
         p->state = RUNNING;
         c->proc = p;
-        printk("process [%s:%d] is running\n", p->name, p->pid);
+        printk("process [%s:%d] queue=%d idle=%dms remaining=%dms\n",
+               p->name, p->pid, p->queue, idle_ms, p->iterations * 10);
+        p->idlecount = 0;
         swtch(&c->context, &p->context);
 
         // Don't re-enable interrupts on release.
