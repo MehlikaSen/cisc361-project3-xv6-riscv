@@ -10,6 +10,58 @@ struct cpu cpus[NCPU];
 
 struct proc proc[NPROC];
 
+struct runqueue {
+  struct proc *head;
+  struct proc *tail;
+};
+
+struct runqueue runqueues[4];
+struct spinlock runqueue_lock;
+static void
+enqueue(struct proc *p)
+{
+  if (!holding(&runqueue_lock))
+    panic("enqueue without runqueue_lock");
+  int q = p->queue;
+
+  if (p->in_queue)
+    return;
+
+  p->next_queue = 0;
+
+  if (runqueues[q].tail == 0) {
+    runqueues[q].head = p;
+    runqueues[q].tail = p;
+  } else {
+    runqueues[q].tail->next_queue = p;
+    runqueues[q].tail = p;
+  }
+
+  p->in_queue = 1;
+}
+
+
+static struct proc *
+dequeue(int q)
+{
+  if (!holding(&runqueue_lock))
+    panic("dequeue without runqueue_lock");
+  struct proc *p = runqueues[q].head;
+
+  if (p == 0)
+    return 0;
+
+  runqueues[q].head = p->next_queue;
+
+  if (runqueues[q].head == 0)
+    runqueues[q].tail = 0;
+
+  p->next_queue = 0;
+  p->in_queue = 0;
+
+  return p;
+}
+
 struct proc *initproc;
 
 int nextpid = 1;
@@ -50,6 +102,12 @@ procinit(void)
 
   initlock(&pid_lock, "nextpid");
   initlock(&wait_lock, "wait_lock");
+  initlock(&runqueue_lock, "runqueue");
+
+  for (int i = 0; i < 4; i++) {
+    runqueues[i].head = 0;
+    runqueues[i].tail = 0;
+  }
   for (p = proc; p < &proc[NPROC]; p++) {
     initlock(&p->lock, "proc");
     p->state = UNUSED;
@@ -132,6 +190,8 @@ found:
   p->iterations = 8;
   p->last_run_tick = now;
   p->boost_tick = now;
+  p->next_queue = 0;
+  p->in_queue = 0;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -235,6 +295,10 @@ userinit(void)
 
   p->state = RUNNABLE;
 
+  acquire(&runqueue_lock);
+  enqueue(p);
+  release(&runqueue_lock);
+
   release(&p->lock);
 }
 
@@ -307,6 +371,11 @@ kfork(void)
 
   acquire(&np->lock);
   np->state = RUNNABLE;
+
+  acquire(&runqueue_lock);
+  enqueue(np);
+  release(&runqueue_lock);
+
   release(&np->lock);
 
   return pid;
@@ -643,6 +712,10 @@ wakeup(void *chan)
       // go to sleep, also set it back to RUNNING.
       if (p->state == SLEEPING) {
         p->state = RUNNABLE;
+
+        acquire(&runqueue_lock);
+        enqueue(p);
+        release(&runqueue_lock);
       }
     }
     release(&p->lock);

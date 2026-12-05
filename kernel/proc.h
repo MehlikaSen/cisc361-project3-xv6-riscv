@@ -92,6 +92,8 @@ struct proc {
   int iterations;     // CPU iterations remaining at this level
   uint last_run_tick; // Tick when the process last ran
   uint boost_tick;    // Tick when the current starvation interval began
+  struct proc *next_queue;  // the next process in runable queue
+  int in_queue;             // if process in queue
 
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process
