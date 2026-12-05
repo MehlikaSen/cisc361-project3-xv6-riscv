@@ -90,7 +90,8 @@ struct proc {
   int pid;              // Process ID
   int queue;          // Priority level (0-3)
   int iterations;     // CPU iterations remaining at this level
-  int idlecount;      // Iterations since the process last ran
+  uint last_run_tick; // Tick when the process last ran
+  uint boost_tick;    // Tick when the current starvation interval began
 
   // wait_lock must be held when using this:
   struct proc *parent; // Parent process

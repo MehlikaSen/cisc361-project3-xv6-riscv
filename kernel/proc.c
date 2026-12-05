@@ -109,6 +109,11 @@ static struct proc *
 allocproc(void)
 {
   struct proc *p;
+  uint now;
+
+  acquire(&tickslock);
+  now = ticks;
+  release(&tickslock);
 
   for (p = proc; p < &proc[NPROC]; p++) {
     acquire(&p->lock);
@@ -123,9 +128,10 @@ allocproc(void)
 found:
   p->pid = allocpid();
   p->state = USED;
-  p->queue =3;
+  p->queue = 3;
   p->iterations = 8;
-  p->idlecount = 0;
+  p->last_run_tick = now;
+  p->boost_tick = now;
 
   // Allocate a trapframe page.
   if ((p->trapframe = (struct trapframe *)kalloc()) == 0) {
@@ -453,6 +459,11 @@ scheduler(void)
     // and wfi.
     intr_on();
     intr_off();
+    uint now;
+    acquire(&tickslock);
+    now = ticks;
+    release(&tickslock);
+
     int highest_queue = -1;
 
     for (p = proc; p < &proc[NPROC]; p++) {
@@ -464,20 +475,17 @@ scheduler(void)
             p->queue--;
 
           p->iterations = queue_iterations(p->queue);
-          p->idlecount = 0;
+          p->boost_tick = now;
         } else if (p->queue < 3 &&
-         p->idlecount > queue_iterations(p->queue)) {
+                   now - p->boost_tick > (uint)queue_iterations(p->queue)) {
           p->queue++;
           p->iterations = queue_iterations(p->queue);
-          p->idlecount = 0;
-          }
+          p->boost_tick = now;
+        }
       }
 
       if (p->state == RUNNABLE && p->queue > highest_queue)
         highest_queue = p->queue;
-
-      if (p->state == RUNNABLE || p->state == SLEEPING)
-        p->idlecount++;
 
       release(&p->lock);
     }
@@ -489,13 +497,14 @@ scheduler(void)
         // Switch to chosen process.  It is the process's job
         // to release its lock and then reacquire it
         // before jumping back to us.
-        int idle_ms = p->idlecount * 10;
+        uint idle_ms = (now - p->last_run_tick) * 10;
         p->iterations--;
         p->state = RUNNING;
         c->proc = p;
-        printk("process [%s:%d] queue=%d idle=%dms remaining=%dms\n",
+        printk("process [%s:%d] queue=%d idle=%ums remaining=%dms\n",
                p->name, p->pid, p->queue, idle_ms, p->iterations * 10);
-        p->idlecount = 0;
+        p->last_run_tick = now;
+        p->boost_tick = now;
         swtch(&c->context, &p->context);
 
         // Don't re-enable interrupts on release.
