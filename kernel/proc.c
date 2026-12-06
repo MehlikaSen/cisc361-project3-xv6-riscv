@@ -17,6 +17,7 @@ struct runqueue {
 
 struct runqueue runqueues[4];
 struct spinlock runqueue_lock;
+uint last_boost_scan_tick = 0;
 static void
 enqueue(struct proc *p)
 {
@@ -60,6 +61,41 @@ dequeue(int q)
   p->in_queue = 0;
 
   return p;
+}
+
+static void
+remove_from_queue(struct proc *p)
+{
+  if (!holding(&p->lock) || !holding(&runqueue_lock))
+    panic("remove_from_queue without locks");
+
+  if (!p->in_queue)
+    return;
+
+  int q = p->queue;
+  struct proc *prev = 0;
+  struct proc *cur = runqueues[q].head;
+
+  while (cur != 0) {
+    if (cur == p) {
+      if (prev == 0)
+        runqueues[q].head = cur->next_queue;
+      else
+        prev->next_queue = cur->next_queue;
+
+      if (runqueues[q].tail == cur)
+        runqueues[q].tail = prev;
+
+      p->next_queue = 0;
+      p->in_queue = 0;
+      return;
+    }
+
+    prev = cur;
+    cur = cur->next_queue;
+  }
+
+  panic("process missing from runqueue");
 }
 
 struct proc *initproc;
@@ -513,6 +549,49 @@ queue_iterations(int queue)
     return 24;
   return 500;
 }
+
+static void
+boost_waiting_processes(uint now)
+{
+  acquire(&runqueue_lock);
+
+  if (now - last_boost_scan_tick < 8) {
+    release(&runqueue_lock);
+    return;
+  }
+
+  last_boost_scan_tick = now;
+  release(&runqueue_lock);
+
+  for (struct proc *p = proc; p < &proc[NPROC]; p++) {
+    acquire(&p->lock);
+
+    if ((p->state == RUNNABLE || p->state == SLEEPING) &&
+        p->queue < 3 &&
+        now - p->boost_tick >
+          (uint)p->iterations) {
+
+      acquire(&runqueue_lock);
+
+      if (p->state == SLEEPING || p->in_queue) {
+        if (p->in_queue)
+          remove_from_queue(p);
+
+        p->queue++;
+        p->iterations = queue_iterations(p->queue);
+        p->boost_tick = now;
+
+        if (p->state == RUNNABLE)
+          enqueue(p);
+      }
+
+      release(&runqueue_lock);
+    }
+
+    release(&p->lock);
+  }
+}
+
 void
 scheduler(void)
 {
@@ -520,76 +599,107 @@ scheduler(void)
   struct cpu *c = mycpu();
 
   c->proc = 0;
+
   for (;;) {
-    // The most recent process to run may have had interrupts
-    // turned off; enable them to avoid a deadlock if all
-    // processes are waiting. Then turn them back off
-    // to avoid a possible race between an interrupt
-    // and wfi.
     intr_on();
     intr_off();
+
     uint now;
     acquire(&tickslock);
     now = ticks;
     release(&tickslock);
 
-    int highest_queue = -1;
+    boost_waiting_processes(now);
 
-    for (p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
+    p = 0;
+    int selected_queue = -1;
 
-      if (p->state == RUNNABLE || p->state == SLEEPING) {
-        if (p->iterations == 0) {
-          if (p->queue > 0)
-            p->queue--;
-
-          p->iterations = queue_iterations(p->queue);
-          p->boost_tick = now;
-        } else if (p->queue < 3 &&
-                   now - p->boost_tick > (uint)queue_iterations(p->queue)) {
-          p->queue++;
-          p->iterations = queue_iterations(p->queue);
-          p->boost_tick = now;
-        }
+    // Find the highest-priority queue head.
+    acquire(&runqueue_lock);
+    for (int q = 3; q >= 0; q--) {
+      if (runqueues[q].head != 0) {
+        p = runqueues[q].head;
+        selected_queue = q;
+        break;
       }
-
-      if (p->state == RUNNABLE && p->queue > highest_queue)
-        highest_queue = p->queue;
-
-      release(&p->lock);
     }
+    release(&runqueue_lock);
 
-    int found = 0;
-    for (p = proc; p < &proc[NPROC]; p++) {
-      acquire(&p->lock);
-      if (p->state == RUNNABLE && p->queue == highest_queue) {
-        // Switch to chosen process.  It is the process's job
-        // to release its lock and then reacquire it
-        // before jumping back to us.
-        uint idle_ms = (now - p->last_run_tick) * 10;
-        p->iterations--;
-        p->state = RUNNING;
-        c->proc = p;
-        printk("process [%s:%d] queue=%d idle=%ums remaining=%dms\n",
-               p->name, p->pid, p->queue, idle_ms, p->iterations * 10);
-        p->last_run_tick = now;
-        p->boost_tick = now;
-        swtch(&c->context, &p->context);
-
-        // Don't re-enable interrupts on release.
-        mycpu()->intena = 0;
-
-        // Process is done running for now.
-        // It should have changed its p->state before coming back.
-        c->proc = 0;
-        found = 1;
-      }
-      release(&p->lock);
-    }
-    if (found == 0) {
-      // nothing to run; stop running on this core until an interrupt.
+    if (p == 0) {
       asm volatile("wfi");
+      continue;
     }
+
+    // Lock the process before removing it.
+    acquire(&p->lock);
+    acquire(&runqueue_lock);
+
+    int valid = (runqueues[selected_queue].head == p &&
+                 p->state == RUNNABLE);
+
+    // Check that no higher-priority process arrived.
+    for (int q = 3; q > selected_queue; q--) {
+      if (runqueues[q].head != 0)
+        valid = 0;
+    }
+
+    if (!valid) {
+      release(&runqueue_lock);
+      release(&p->lock);
+      continue;
+    }
+
+    dequeue(selected_queue);
+    release(&runqueue_lock);
+
+    if (p->iterations <= 0) {
+      if (p->queue > 0)
+        p->queue--;
+
+      p->iterations = queue_iterations(p->queue);
+      p->boost_tick = now;
+    } else if (p->queue < 3 &&
+               now - p->boost_tick >
+                 (uint)p->iterations) {
+      p->queue++;
+      p->iterations = queue_iterations(p->queue);
+      p->boost_tick = now;
+    }
+
+    if (p->queue != selected_queue) {
+      acquire(&runqueue_lock);
+      enqueue(p);
+      release(&runqueue_lock);
+
+      release(&p->lock);
+      continue;
+    }
+
+    uint idle_ms = (now - p->last_run_tick) * 10;
+
+    p->iterations--;
+    p->state = RUNNING;
+    c->proc = p;
+
+    printk("process [%s:%d] queue=%d idle=%ums remaining=%dms\n",
+           p->name, p->pid, p->queue,
+           idle_ms, p->iterations * 10);
+
+    p->last_run_tick = now;
+    p->boost_tick = now;
+
+    swtch(&c->context, &p->context);
+
+    mycpu()->intena = 0;
+    c->proc = 0;
+
+    if (p->state == RUNNABLE) {
+      acquire(&runqueue_lock);
+      enqueue(p);
+      release(&runqueue_lock);
+    }
+
+    release(&p->lock);
   }
 }
 
@@ -621,10 +731,12 @@ sched(void)
 }
 
 // Give up the CPU for one scheduling round.
+
 void
 yield(void)
 {
   struct proc *p = myproc();
+
   acquire(&p->lock);
   p->state = RUNNABLE;
   sched();
@@ -740,9 +852,13 @@ kkill(int pid)
       if (p->state == SLEEPING) {
         // Wake process from sleep().
         p->state = RUNNABLE;
+
+        acquire(&runqueue_lock);
+        enqueue(p);
+        release(&runqueue_lock);
       }
-      release(&p->lock);
-      return 0;
+        release(&p->lock);
+        return 0;
     }
     release(&p->lock);
   }
