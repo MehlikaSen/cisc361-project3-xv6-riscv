@@ -1,0 +1,5 @@
+ I optimized my MLFQ scheduler with four linked-list run queues, one per priority level (0-3). Instead of scanning the process table to select a process, the scheduler checks queue heads from highest to lowest priority. Enqueueing and removing a queue head take O(1); removing a specific process during a boost can take O(k), where k is the queue length.
+
+ Timestamps (`last_run_tick` and `boost_tick`) track process timing without updating idle counters on every scheduler iteration. To prevent starvation, priority boosts are checked approximately every eight timer ticks instead of every iteration. This still requires a periodic process-table scan, but normal process selection avoids that scan.
+
+ Validation: the kernel built, and QEMU ran `stressproc` through all four queues and returned to the shell without a kernel panic.
